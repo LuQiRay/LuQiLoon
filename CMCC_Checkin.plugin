@@ -1,0 +1,19 @@
+#!name = LuQI 中国移动签到（启动检测测试版）
+#!desc = v0.1.1 | 原生会话刷新检测；已授权活动页可自动签到。仅打开首页自动签到尚未实现。
+#!author = LuQI
+#!system = iOS,iPadOS
+#!tag = 签到,工具
+[Argument]
+enabled = switch,true,tag=启用插件
+launch_notice = switch,false,tag=启动检测通知（不是签到结果）
+activity_fallback = switch,true,tag=活动页自动签到（可选）
+local_notice = switch,true,tag=系统通知
+auto_award = switch,true,tag=自动领取累计签到奖励
+repeat_notice = switch,false,tag=重复签到提醒
+feishu = input,"",tag=飞书Webhook,desc=选填完整机器人地址
+feishu_secret = input,"",tag=飞书签名密钥,desc=需要运行环境支持Web Crypto
+[Script]
+response if ${url} == "https://client.app.coc.10086.cn/biz-orange/DN/refreshSession" then script("CMCC_Checkin.js", {${enabled}, ${launch_notice}, ${local_notice}, ${feishu}, ${feishu_secret}}) with enable=${enabled}, timeout=20, tag="移动启动检测"
+response if ${url} == "https://wx.10086.cn/qwhdhub/api/mark/mark31/markstatus" then script("CMCC_Checkin.js", {${enabled}, ${activity_fallback}, ${local_notice}, ${auto_award}, ${repeat_notice}, ${feishu}, ${feishu_secret}}) with enable=${activity_fallback}, requires_body=true, timeout=60, tag="移动活动签到"
+[Mitm]
+hostname = client.app.coc.10086.cn, wx.10086.cn
