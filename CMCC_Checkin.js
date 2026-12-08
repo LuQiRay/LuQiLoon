@@ -1,14 +1,16 @@
-// LuQI / CMCC Loon check-in v0.1.3
-// Manual notification test, startup activity-access experiment, or authenticated activity status.
-// No login secrets are embedded, logged, persisted or sent to notification services.
+// LuQI / CMCC Loon check-in v0.3.0
+// Explicitly configured SSO authorization, startup/cron/manual runs, or authenticated activity status.
+// Never collect native app credentials, forge signatures, or export authorization data.
+// Optional server-issued renewal credential is stored locally only with explicit opt-in.
 (async function () {
   const BASE = 'https://wx.10086.cn/qwhdhub/api/mark/mark31/';
-  const key = 'luqi.cmcc.v013.';
-  const arg = typeof $argument === 'object' && $argument ? $argument : {};
+  const key = 'luqi.cmcc.v030.';
+  let arg = {};
+  try { const a=typeof $argument==='undefined'?{}:$argument; arg=typeof a==='string'?JSON.parse(a):a||{}; } catch(_) { arg={}; }
   const on = (name, def) => arg[name] == null ? def : arg[name] === true || arg[name] === 'true' || arg[name] === '1';
   const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0,10).replace(/-/g,'');
-  const log = s => console.log('[CMCC v0.1.3] ' + s);
-  const debug = on('debug',true);
+  const log = s => console.log('[CMCC v0.3.0] ' + s);
+  const debug = on('debug',false);
   const read = k => { try { return $persistentStore.read(key+k); } catch (_) { return null; } };
   const write = (k,v) => { try { return $persistentStore.write(String(v),key+k); } catch (_) { return false; } };
   const post = (url,headers,body) => new Promise((resolve,reject) => {
@@ -59,24 +61,96 @@
   }
   function hmacEmpty(keyBytes){let k=keyBytes.length>64?sha256(keyBytes):keyBytes.slice();while(k.length<64)k.push(0);return sha256(k.map(x=>x^0x5c).concat(sha256(k.map(x=>x^0x36))));}
   const HOST = 'https://wx.10086.cn';
-  const ACT = HOST+'/qwhdhub/qwhdmark/1021122301';
+  const ACT = HOST+'/qwhdhub/qwhdmark/1021122301?channelId=P00000057578';
   const LAUNCH = 'https://client.app.coc.10086.cn/biz-orange/DN/refreshSession';
   const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148/wkwebview leadeon/12.5.9/CMCCIT';
-  // Read-only probe: use Loon's own cookie store; never copy native authentication material.
-  // Only a server-confirmed, already-authorized activity session can run business calls.
-  const probe = (url,method='GET',headers={},body) => new Promise((resolve,reject)=>{
-    if(!url.startsWith(HOST+'/'))return reject(new Error('活动地址不受信任'));
-    const opt={url,headers,timeout:6000,'auto-redirect':false,'auto-cookie':true};
-    if(body!==undefined)opt.body=body;
-    $httpClient[method.toLowerCase()](opt,(err,res,data)=>{
-      if(err||!res)return reject(new Error('活动网络请求失败'));
-      resolve({status:Number(res.status),headers:res.headers||{},body:typeof data==='string'?data:''});
+  // The SSO protocol below is an experimental adaptation of the public description
+  // at github.com/mli84/cmcc-auto-checkin. Request encoding verified against the user-provided HAR.
+  // No credentials from the HAR are embedded or captured by this script.
+  // All credentials must be provided explicitly for the user's own authorized account.
+  // No native traffic credentials are read by this branch. No redirects are followed.
+  const cfg = n=>String(arg[n]??'').trim();
+  const accountKey=()=>b64(sha256(utf8([cfg('sso_phone'),cfg('province'),cfg('city'),cfg('carrier'),cfg('sso_token')].join('\n')))).slice(0,24);
+  const sessionKey=()=> 'sso.jwt.'+accountKey();
+  const official = (url, path) => {
+    if(typeof url!=='string'||/[\x00-\x20\\]/.test(url)||url.length>16000)throw new Error('活动地址无效');
+    const re=path==='login'?/^https:\/\/wx\.10086\.cn\/qwhdsso\/(?:login|appTokenLogin)(?:\?[^#]*)?$/:path==='activity'?/^https:\/\/wx\.10086\.cn\/qwhdhub\/qwhdmark\/1021122301(?:\?[^#]*)?$/:/^https:\/\/wx\.10086\.cn\/qwhdhub\/api\/mark\/mark31\/(?:markstatus|domark|taskAward\/\d{1,12})$/;
+    if(!re.test(url))throw new Error('SSO 返回未确认的官方路径，已停止');
+    return url;
+  };
+  function makeJar(){
+    const jar=new Map();
+    return {
+      update(h,url){
+        const raw=get(h,'set-cookie');if(!raw)return;
+        const path=url.slice(HOST.length).split('?')[0];
+        const fallback=path.substring(0,path.lastIndexOf('/'))||'/';
+        for(const row of (Array.isArray(raw)?raw:[raw]).flatMap(x=>String(x).split(/,(?=\s*[A-Za-z0-9_.-]+=)/))){
+          const parts=row.trim().split(';'), m=parts.shift().match(/^([A-Za-z0-9_.-]+)=([^\r\n;]*)$/);if(!m)continue;
+          const attrs={};for(const p of parts){const [n,...v]=p.trim().split('=');attrs[n.toLowerCase()]=v.join('=');}
+          const domain=String(attrs.domain||'wx.10086.cn').replace(/^\./,'').toLowerCase();
+          if(!['wx.10086.cn','10086.cn'].includes(domain))continue;
+          const cp=attrs.path&&attrs.path.startsWith('/')?attrs.path:fallback;
+          const k=m[1]+'|'+cp+'|'+domain;
+          const max=attrs['max-age']!==undefined?Number(attrs['max-age']):null;
+          const expires=max!==null&&Number.isFinite(max)?Date.now()+max*1000:attrs.expires?Date.parse(attrs.expires):Infinity;
+          if(!m[2]||expires<=Date.now())jar.delete(k);else jar.set(k,{name:m[1],value:m[2],path:cp,expires});
+        }
+      },
+      header(url){const p=url.slice(HOST.length).split('?')[0];return [...jar.values()].filter(c=>c.expires>Date.now()&&(p===c.path||p.startsWith(c.path.endsWith('/')?c.path:c.path+'/'))).sort((a,b)=>b.path.length-a.path.length).map(c=>c.name+'='+c.value).join('; ');}
+    };
+  }
+  function sessionRequest(jar,url,kind,method='GET',headers={},body){
+    official(url,kind);
+    return new Promise((resolve,reject)=>{
+      const cookie=jar.header(url), h={...headers};if(cookie)h.cookie=cookie;
+      const opt={url,headers:h,timeout:8000,'auto-redirect':false,'auto-cookie':false};if(body!==undefined)opt.body=body;
+      $httpClient[method.toLowerCase()](opt,(err,res,data)=>{
+        if(err||!res)return reject(new Error('官方接口网络请求失败'));
+        const status=Number(res.status);if(status!==200)return reject(new Error('官方接口 HTTP '+status));
+        jar.update(res.headers||{},url);resolve(typeof data==='string'?data:'');
+      });
     });
-  });
+  }
+  function parse(body){try{return JSON.parse(body);}catch(_){throw new Error('官方接口未返回有效 JSON');}}
+  async function establishSSO(){
+    if(!on('sso_enabled',true))throw new Error('SSO 后台授权已关闭');
+    const phone=cfg('sso_phone'),province=cfg('province'),city=cfg('city'),carrier=cfg('carrier'),token=cfg('sso_token');
+    if(!/^1\d{10}$/.test(phone)||!/^\d{2,6}$/.test(province)||!/^\d{2,6}$/.test(city)||!/^\d{1,4}$/.test(carrier)||!token||token.length>16000)throw new Error('SSO 未配置：需要本人有效授权凭证及手机号、省市编码');
+    const cache=on('sso_cache',false), cacheKey=sessionKey();
+    if(!cache)write(cacheKey,'');
+    const jwt=cache?read(cacheKey):null;
+    const jar=makeJar();
+    const webHeaders={'user-agent':UA,'accept-language':'zh-CN,zh-Hans;q=0.9'};
+    const started=Date.now();
+    log('SSO 1/3：访问官方登录入口');
+    const entry=HOST+'/qwhdsso/login?dlwmh=true&actUrl='+encodeURIComponent(ACT);
+    const html=await sessionRequest(jar,entry,'login','GET',{...webHeaders,accept:'text/html'});
+    const m=html.match(/\bloginPath\s*=\s*(['"])([^'"\r\n]+)\1/);
+    if(!m||!/^\/appTokenLogin(?:\?[^#]*)?$/.test(m[2]))throw new Error('SSO 登录入口未提供可识别的授权路径');
+    const login=HOST+'/qwhdsso'+m[2];
+    log('SSO 2/3：申请正常活动会话（Base64 JSON）');
+    const input={provinceCode:province,cityCode:city,userCheckId:Number(phone).toString(16),carrierOperator:carrier,appVersionCode:'12.5.9',took:Math.max(0,Date.now()-started),jwtToken:jwt||null,token:jwt?'':token};
+    const j=parse(await sessionRequest(jar,login,'login','POST',{...webHeaders,accept:'application/json','content-type':'application/json;charset=UTF-8',origin:HOST,referer:entry},b64(utf8(JSON.stringify(input)))));
+    if(!ok(j)||!j.data||typeof j.data.url!=='string'){
+      if(jwt)write(cacheKey,'');
+      throw new Error(jwt?'续期凭证未获授权，已清除本地续期记录；请确认授权后再手动运行':'SSO 未获服务端授权，请检查凭证或重新正常授权');
+    }
+    const referer=official(j.data.url,'activity');
+    log('SSO 3/3：建立并核验活动会话');
+    await sessionRequest(jar,referer,'activity','GET',{...webHeaders,accept:'text/html'});
+    if(!/(?:^|;\s*)QWHD_SESSION_TOKEN=/.test(jar.header(BASE+'markstatus')))throw new Error('未获得有效活动会话 Cookie');
+    const headers={...webHeaders,accept:'application/json','content-type':'application/json;charset=UTF-8',origin:HOST,referer,'login-check':'1','x-requested-with':'XMLHttpRequest'};
+    const call=async(p,body='e30=')=>parse(await sessionRequest(jar,BASE+p,'api','POST',headers,body));
+    const state=inspect(await call('markstatus'));
+    log('SSO 会话核验通过');
+    if(cache&&typeof j.data.jwt==='string'&&j.data.jwt.length>0&&j.data.jwt.length<16000){if(!write(cacheKey,j.data.jwt))log('续期凭证本地保存失败');}
+    return {call,state};
+  }
   const eligible = s => on('auto_award',true) ? s.awards.filter(x=>x && x.taskType==='accumulate' && x.lottery===false && String(x.prizeType)==='1' && x.status==null && /^\d{1,12}$/.test(String(x.id))) : [];
   let locked=false,lockId='';
-  function lock(){const old=Number(read('lock')||0);if(old && Date.now()-old<90000)return false;lockId=String(Date.now());locked=write('lock',lockId);return locked;}
-  async function business(call,state){
+  function lock(){const old=Number(read('lock')||0);if(old && Date.now()-old<110000)return false;lockId=String(Date.now());locked=write('lock',lockId);return locked;}
+  async function business(call,state,forceResult=false){
     if(!state)state=inspect(await call('markstatus'));
     let claimed=false;
     if(!state.done){
@@ -91,36 +165,37 @@
       try{const r=await call('taskAward/'+String(t.id));if(ok(r)&&r.data&&typeof r.data.prizeName==='string')awards.push(r.data.prizeName.slice(0,80));else failed.push(String(t.id));}catch(_){failed.push(String(t.id));}
     }
     if(claimed||awards.length||failed.length){write('already',day);await send(claimed?'签到成功':failed.length?'领奖部分未确认':'奖励领取成功','本月累计 '+state.count+' 天'+(awards.length?'\n领取：'+awards.join('、'):'')+(failed.length?'\n部分奖励未确认，请在 APP 查看。':''));}
-    else if(on('repeat_notice',true)&&(debug||read('already')!==day)){write('already',day);await send('今日已签到','本月累计 '+state.count+' 天');}
+    else if(forceResult||(on('repeat_notice',false)&&(debug||read('already')!==day))){write('already',day);await send('今日已签到','本月累计 '+state.count+' 天');}
     else log('服务端确认已签到');
+    return {done:state.done,awardsPending:failed.length>0||eligible(state).length>2};
+  }
+  async function background(mode){
+    const id=accountKey(), success='bg.ok.'+id, attempt='bg.last.'+id;
+    if(mode!=='manual'&&mode!=='diagnostic'&&read(success)===day){log('今日后台签到已核验，跳过');return;}
+    if(mode!=='manual'&&mode!=='diagnostic'&&!debug&&Date.now()-Number(read(attempt)||0)<600000){log('后台尝试冷却中');return;}
+    if(!lock()){log('已有任务执行或无法加锁');return;}
+    write(attempt,Date.now());
+    try{const {call,state}=await establishSSO();if(mode==='diagnostic'){await send('SSO 授权诊断通过','服务端已确认活动会话有效；今日'+(state.done?'已签到':'尚未签到')+'，本月累计 '+state.count+' 天。本次仅查询，未签到或领奖。',true);return;}const result=await business(call,state,mode==='manual');if(result.done&&!result.awardsPending)write(success,day);}
+    catch(e){log('后台签到未完成：'+String(e.message||'未知错误'));if(mode==='manual'||mode==='diagnostic'||on('launch_notice',true))await send('后台签到未完成',String(e.message||'未知错误'));}
   }
   try{
     const hasRequest=typeof $request!=='undefined' && $request;
-    log('脚本启动：'+(hasRequest?'HTTP 触发':'通知测试'));
+    const tag=typeof $script!=='undefined'&&$script?String($script.name||''):'';
+    log('脚本启动：'+(hasRequest?'HTTP 触发':tag||'手动通知测试'));
     if(!on('enabled',true))return;
-    if(!hasRequest){await send('通知测试','v0.1.3 通知测试，未执行签到。',true);return;}
+    if(!hasRequest){
+      if(tag==='移动每日定时签到'){if(on('cron_enabled',false))await background('cron');return;}
+      if(tag==='移动后台签到'){await background('manual');return;}
+      if(tag==='移动SSO授权诊断'){await background('diagnostic');return;}
+      if(tag==='移动清除续期记录'){write(sessionKey(),'');await send('续期记录已清除','已清除当前配置对应的本地续期凭证。',true);return;}
+      await send('通知测试','v0.3.0 通知测试，未执行签到。',true);return;
+    }
     if(typeof $response==='undefined'||!$response)return;
     const path=String($request.url||'').split(/[?#]/)[0];
     if(path===LAUNCH){
-      if(Number($response.status)!==200){log('原生会话刷新未成功');return;}
-      if(!on('launch_probe',true)){log('首页后台尝试已关闭');return;}
-      if(!debug&&Date.now()-Number(read('last_probe')||0)<600000){log('首页尝试冷却中');return;}
-      if(!lock()){log('已有任务执行或无法加锁');return;}
-      write('last_probe',Date.now());
-      log('首页触发：尝试后台打开官方活动地址');
-      const page=await probe(ACT,'GET',{'user-agent':UA,'accept':'text/html'});
-      log('活动页面 HTTP '+page.status);
-      if(page.status!==200){if(on('launch_notice',true))await send('后台活动访问未完成','活动入口 HTTP '+page.status+'；未执行签到。');return;}
-      const headers={'user-agent':UA,'accept':'application/json','content-type':'application/json;charset=UTF-8','origin':HOST,'referer':ACT,'login-check':'1','x-requested-with':'XMLHttpRequest'};
-      const call=async(p,body='e30=')=>{
-        if(!/^(markstatus|domark|taskAward\/\d{1,12})$/.test(p))throw new Error('不允许的活动操作');
-        const r=await probe(BASE+p,'POST',headers,body);
-        if(r.status!==200)throw new Error('活动接口 HTTP '+r.status);
-        try{return JSON.parse(r.body);}catch(_){throw new Error('活动接口未返回 JSON');}
-      };
-      let state;
-      try{state=inspect(await call('markstatus'));}catch(_){log('首页后台访问未取得有效活动会话；不执行签到');if(on('launch_notice',true))await send('后台签到未完成','已尝试后台访问活动，但服务端未确认登录会话。请使用官方 APP 活动页登录。');return;}
-      await business(call,state);return;
+      if(String($request.method).toUpperCase()!=='POST'||Number($response.status)!==200){log('原生会话刷新未成功');return;}
+      if(!on('launch_probe',true)){log('首页后台签到已关闭');return;}
+      await background('launch');return;
     }
     if(path!==BASE+'markstatus'||!on('activity_fallback',true)||String($request.method).toUpperCase()!=='POST')return;
     if(Number($response.status)!==200)throw new Error('官方签到状态 HTTP '+Number($response.status));
