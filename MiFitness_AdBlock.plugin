@@ -1,0 +1,66 @@
+#!name = 小米运动健康净化 v2.2.1
+#!desc = 小米运动健康本地净化，支持开屏、轮播、活动推荐及运营组件等独立开关。部分原生入口可能无法隐藏。
+#!author = LuQi
+#!icon = https://thumb.wikimedia.org/wikipedia/commons/thumb/a/ae/Xiaomi_logo_%282021-%29.svg/500px-Xiaomi_logo_%282021-%29.svg.png
+#!system = iOS,iPadOS
+#!loon_version = 3.5.1(978)
+#!date = 2026-12-09
+#!tag = 去广告,小米运动健康
+#!type = normal
+
+[Argument]
+block_popup = switch,true,type=boolean,tag=开屏及运营弹窗,desc=拦截疑似开屏和弹窗接口
+block_banner = switch,true,type=boolean,tag=轮播图及运营横幅,desc=拦截共用轮播接口，可能影响其他页面运营横幅
+block_image = switch,true,type=boolean,tag=已确认广告图片,desc=仅拦截本次抓包确认的好物精选图片
+block_ops = switch,false,type=boolean,tag=增强运营配置拦截,desc=实验性选项，默认关闭
+
+block_vip = switch,true,type=boolean,tag=我的页面会员推广,desc=拦截会员推广配置接口；实验性，可能影响会员中心展示
+block_medical = switch,true,type=boolean,tag=我的页面健康问诊,desc=拦截问诊会员权益配置接口；实验性，可能影响问诊入口及权益显示
+
+block_vip_conversion = switch,false,type=boolean,tag=会员转化接口实验拦截,desc=测试会员推广残留；可能影响会员营销入口，默认关闭，按需开启
+
+block_sport_tabs = switch,true,type=boolean,tag=运动页减重计划课程,desc=实验性拦截共用顶部标签配置；可能影响运动标签展示，异常时关闭
+block_run_groups = switch,true,type=boolean,tag=运动团推荐,desc=拦截运动团入口推荐配置
+run_groups_empty_json = switch,true,type=boolean,tag=运动团空对象实验,desc=开启时返回 HTTP 200 空 JSON 对象；关闭时恢复 HTTP 204。原接口加密，隐藏效果待验证
+block_run_groups_alt = switch,true,type=boolean,tag=运动团备用接口,desc=补充公开 Android API 资料中的 healthapp 路径；当前 iOS 抓包未出现
+block_smart_running_entry = switch,false,type=boolean,tag=智能跑步入口实验,desc=仅测试智能跑步入口与残留卡片的关系；可能影响训练计划入口，默认关闭
+block_activity_recommend = switch,true,type=boolean,tag=活动推荐,desc=拦截通用活动推荐列表，可能影响其他页面同类推荐
+
+block_components = switch,true,type=boolean,tag=运营组件增强拦截,desc=实验性拦截共用组件配置，可能影响其他页面组件，异常时关闭
+block_activity_image = switch,true,type=boolean,tag=活动推广素材,desc=仅拦截第三份抓包确认的三张活动宣传图，不拦截用户头像
+
+[Rewrite]
+# 加密业务响应不伪造 JSON；以空 HTTP 响应快速结束请求。
+request if ${block_popup} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/watch\.iot\.mi\.com\/ops\/v1\/popup\/get(?:\?|$)/i then reject(204)
+request if ${block_banner} == true && ${url} ~= /^https:\/\/watch\.iot\.mi\.com\/ops\/v1\/resource\/banner_list\/?(?:\?|$)/i then reject(204)
+request if ${block_image} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/cdn\.cnbj1\.fds\.api\.mi-img\.com\/hlth-operate\/article\/user\/resource\/(?:%E5%81%A5%E5%BA%B7|健康)banner(?:%E5%B0%8F|小)_177729046577177\.png(?:\?|$)/i then reject_img(200)
+request if ${block_ops} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/watch\.iot\.mi\.com\/ops\/v1\/opscontent\/get_conf(?:\?|$)/i then reject(204)
+
+# v1.1.0：仅拦截运营配置，不改会员身份或订单接口。
+request if ${block_vip} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/watch\.iot\.mi\.com\/ops\/v1\/membership\/config\/?(?:\?|$)/i then reject(204)
+request if ${block_medical} == true && ${request.method} == "POST" && ${url} ~= /^https:\/\/hlth\.io\.mi\.com\/ops\/v1\/membership\/get_medical_member_benefit\/?(?:\?|$)/i then reject(204)
+
+# v1.4.0：会员转化接口用途未解密确认，仅提供可撤销实验开关。
+request if ${block_vip_conversion} == true && ${request.method} == "POST" && ${url} ~= /^https:\/\/hlth\.io\.mi\.com\/ops\/v1\/membership\/conversion\/?(?:\?|$)/i then reject(204)
+
+# v1.2.0：运动页定向净化，仅拦截三个独立配置/推荐接口。
+request if ${block_sport_tabs} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/watch\.iot\.mi\.com\/ops\/v1\/sport\/top_tabs(?:\?|$)/i then reject(204)
+# v2.1.0：同一运动团接口的两种互斥响应；不会改写设备或路线请求。
+request if ${block_run_groups} == true && ${run_groups_empty_json} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/hlth\.io\.mi\.com\/app\/v1\/running_groups\/team_entrance_config\/?(?:\?|$)/i then reject_dict(200)
+request if ${block_run_groups} == true && ${run_groups_empty_json} == false && ${request.method} == "GET" && ${url} ~= /^https:\/\/hlth\.io\.mi\.com\/app\/v1\/running_groups\/team_entrance_config\/?(?:\?|$)/i then reject(204)
+# v2.2.0: 备用入口仅见于公开 Android API 资料，尚未在 iOS 抓包出现；不拦截加入或退出运动团操作。
+request if ${block_run_groups} == true && ${block_run_groups_alt} == true && ${run_groups_empty_json} == true && ${request.method} == "POST" && ${url} ~= /^https:\/\/hlth\.io\.mi\.com\/healthapp\/running_groups\/team_entrance_config\/?(?:\?|$)/i then reject_dict(200)
+request if ${block_run_groups} == true && ${block_run_groups_alt} == true && ${run_groups_empty_json} == false && ${request.method} == "POST" && ${url} ~= /^https:\/\/hlth\.io\.mi\.com\/healthapp\/running_groups\/team_entrance_config\/?(?:\?|$)/i then reject(204)
+# 智能跑步一般是训练计划业务；只测试入口，不拦截具体计划和运动记录。
+request if ${block_smart_running_entry} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/hlth\.io\.mi\.com\/app\/v1\/smart_running\/entrance\/?(?:\?|$)/i then reject(204)
+request if ${block_activity_recommend} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/watch\.iot\.mi\.com\/ops\/v1\/activity\/v2\/universal\/recommend(?:\?|$)/i then reject(204)
+
+# v1.3.0：组件配置为实验性补充；单独开关，异常时关闭。
+request if ${block_components} == true && ${url} ~= /^https:\/\/watch\.iot\.mi\.com\/ops\/v1\/components\/?(?:\?|$)/i then reject(204)
+# 仅阻断已确认的三个活动推广图片；不屏蔽 CDN 或头像目录。
+request if ${block_activity_image} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/cdn\.cnbj1\.fds\.api\.mi-img\.com\/hlth-operate\/article\/user\/resource\/(?:%E5%BC%B9%E7%AA%97|弹窗)1020_1425_177195029889028\.png(?:\?|$)/i then reject_img(200)
+request if ${block_activity_image} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/cdn\.cnbj1\.fds\.api\.mi-img\.com\/hlth-operate\/watch_face\/(?:%E6%B4%BB%E5%8A%A8%E5%88%97%E8%A1%A8%E5%9B%BE|活动列表图)_175018972545054\.png(?:\?|$)/i then reject_img(200)
+request if ${block_activity_image} == true && ${request.method} == "GET" && ${url} ~= /^https:\/\/cdn\.cnbj1\.fds\.api\.mi-img\.com\/hlth-operate\/article\/user\/resource\/(?:%E5%85%A5%E5%8F%A3|入口)_177195770183699\.png(?:\?|$)/i then reject_img(200)
+
+[Mitm]
+hostname = watch.iot.mi.com, hlth.io.mi.com, cdn.cnbj1.fds.api.mi-img.com
